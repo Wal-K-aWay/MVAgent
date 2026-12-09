@@ -5,7 +5,6 @@
 Kewei Wei<sup>*</sup>, XueXiang Wen, Bocheng Hu, Weili Xu, Haiyang Yu, <i>Kaiyue Zhou</i>, <i>Gaoang Wang</i>
 
 [![arXiv](https://img.shields.io/badge/arXiv-2611.29154-b31b1b.svg)](https://arxiv.org/abs/2611.29154)
-[![Releases](https://img.shields.io/badge/GitHub-Results-blue.svg)](https://github.com/Wal-K-aWay/MVAgent/releases)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12+-green.svg)](https://www.python.org/)
 
 <p align="center">
