@@ -49,8 +49,8 @@ class QuestionTrajectory:
         return json_safe(self._entries)
 
 
-class VideoRunTrajectory:
-    """Append-only steps for the latest VideoAgent request."""
+class LocalRunTrajectory:
+    """Append-only steps for the latest LocalAgent request."""
 
     def __init__(self) -> None:
         self._steps: list[dict[str, Any]] = []
@@ -74,4 +74,4 @@ class VideoRunTrajectory:
         return json_safe(self._steps)
 
 
-__all__ = ["QuestionTrajectory", "VideoRunTrajectory"]
+__all__ = ["QuestionTrajectory", "LocalRunTrajectory"]

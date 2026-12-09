@@ -318,7 +318,7 @@ def print_agent_configs(cfg: Any, *, model_runtime: dict[str, dict[str, Any]] | 
     agent_configs = []
     name_mapping = {
         "global_agent": "Global Agent",
-        "video_agent": "Video Agent",
+        "local_agent": "Local Agent",
     }
     for attr_name, model_attr, model_cfg in cfg.model_roles():
         agent_configs.append(

@@ -132,7 +132,7 @@ def _format_round_header(tags: list[str], event: str) -> tuple[list[str], str, i
             )
         ], "", 0
 
-    if any(tag.startswith("VideoAgent:") for tag in rest) and event in {"Report", "Final review report"}:
+    if any(tag.startswith("LocalAgent:") for tag in rest) and event in {"Report", "Final review report"}:
         return [], "[Report]", 0
 
     agent = _format_agent_tags(rest)

@@ -1,89 +1,37 @@
 from __future__ import annotations
 
-import math
-
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
-from models.embeddings import EmbeddingConfig
 
 
 @dataclass(frozen=True)
 class Skill_Config:
-    """Hash-pinned static Markdown or dynamic Skill bank reference."""
+    """Static plain-text / Markdown Skill prompt reference."""
 
     enabled: bool
     path: str = ""
-    sha256: str = ""
-    mode: str = "static"
-    selection_scope: str = "decision"
-    retrieval_top_k: int = 8
-    selector: Agent_Model_Config | None = None
-    embedding: EmbeddingConfig | None = None
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any], *, field_name: str) -> "Skill_Config":
         if not isinstance(data, dict):
             raise ValueError(f"{field_name} must be a mapping")
+        unknown = sorted(set(data) - {"enabled", "path"})
+        if unknown:
+            raise ValueError(
+                f"{field_name} supports only enabled and path; unexpected fields: {unknown}"
+            )
         enabled = data.get("enabled")
         if not isinstance(enabled, bool):
             raise ValueError(f"{field_name}.enabled must be true or false")
-        mode = data.get("mode", "static")
-        if mode not in ("static", "dynamic"):
-            raise ValueError(f"{field_name}.mode must be static or dynamic")
-        scope = data.get("selection_scope", "decision")
-        if scope not in ("decision", "task"):
-            raise ValueError(f"{field_name}.selection_scope must be decision or task")
-        if 'max_selected' in data:
-            raise ValueError(f"{field_name}.max_selected is removed; select one Skill or none")
-        top_k = data.get("retrieval_top_k", 8)
-        if type(top_k) is not int or top_k != 8:
-            raise ValueError(f"{field_name} requires retrieval_top_k = 8")
-        if mode != "dynamic" and any(k in data for k in ("retrieval_top_k", "selector", "embedding", "selection_scope")):
-            raise ValueError(f"{field_name} retrieval settings require dynamic mode")
-        selector = None
-        if "selector" in data:
-            raw = data["selector"]
-            if (not isinstance(raw, dict) or set(raw) - {"model_type", "temperature", "max_tokens"}
-                    or not isinstance(raw.get("model_type"), str) or not raw["model_type"].strip()):
-                raise ValueError(f"{field_name}.selector requires model_type and optional temperature/max_tokens")
-            temperature = raw.get("temperature")
-            if temperature is not None:
-                if type(temperature) not in (int, float) or not math.isfinite(temperature) or temperature < 0:
-                    raise ValueError(f"{field_name}.selector.temperature must be finite and nonnegative")
-            selector = Agent_Model_Config()
-            selector.load_from_dict({**raw, "model_type": raw["model_type"].strip()})
         path = str(data.get("path") or "").strip()
-        sha256 = str(data.get("sha256") or "").strip().lower()
-        if enabled:
-            if not path:
-                raise ValueError(
-                    f"{field_name}.path must be non-empty when enabled"
-                )
-            if len(sha256) != 64 or any(
-                character not in "0123456789abcdef" for character in sha256
-            ):
-                raise ValueError(
-                    f"{field_name}.sha256 must be a SHA256 hex digest when enabled"
-                )
-        return cls(enabled=enabled, path=path, sha256=sha256, mode=mode, selection_scope=scope,
-                   retrieval_top_k=top_k, selector=selector,
-                   embedding=EmbeddingConfig.from_dict(data['embedding']) if 'embedding' in data else None)
+        if enabled and not path:
+            raise ValueError(f"{field_name}.path must be non-empty when enabled")
+        return cls(enabled=enabled, path=path)
 
     def to_dict(self) -> Dict[str, Any]:
         payload: Dict[str, Any] = {"enabled": self.enabled}
-        if self.mode != "static":
-            payload["mode"] = self.mode
-            payload["retrieval_top_k"] = self.retrieval_top_k
-        if self.selection_scope != "decision":
-            payload["selection_scope"] = self.selection_scope
         if self.path:
             payload["path"] = self.path
-        if self.sha256:
-            payload["sha256"] = self.sha256
-        if self.selector is not None:
-            payload["selector"] = self.selector.to_dict()
-        if self.embedding is not None:
-            payload['embedding'] = self.embedding.to_dict()
         return payload
 
 
@@ -174,7 +122,7 @@ class Global_Agent_Config:
 
 
 @dataclass
-class Video_Agent_Config:
+class Local_Agent_Config:
     """Adaptive local-loop settings shared by all per-video agents."""
 
     planner: Agent_Model_Config = field(default_factory=Agent_Model_Config)
@@ -188,18 +136,18 @@ class Video_Agent_Config:
             return
         if "model" in data:
             raise ValueError(
-                "agents.video_agent.model is no longer supported; "
+                "agents.local_agent.model is no longer supported; "
                 "configure planner and observer"
             )
         if "reflector" in data:
             raise ValueError(
-                "agents.video_agent.reflector is no longer supported; "
+                "agents.local_agent.reflector is no longer supported; "
                 "Planner now decides whether to continue or finish"
             )
         if "enabled" in data:
             raise ValueError(
-                "agents.video_agent.enabled is no longer supported; "
-                "VideoAgent is required"
+                "agents.local_agent.enabled is no longer supported; "
+                "LocalAgent is required"
             )
         for role in ("planner", "observer"):
             role_data = data.get(role)
@@ -208,14 +156,14 @@ class Video_Agent_Config:
                 or not str(role_data.get("model_type", "") or "").strip()
             ):
                 raise ValueError(
-                    f"agents.video_agent.{role} must be a mapping "
+                    f"agents.local_agent.{role} must be a mapping "
                     "containing model_type"
                 )
             getattr(self, role).load_from_dict(role_data)
         if data.get("skill") is not None:
             self.skill = Skill_Config.from_dict(
                 data["skill"],
-                field_name="agents.video_agent.skill",
+                field_name="agents.local_agent.skill",
             )
         for field_name in (
             "max_steps",
@@ -234,7 +182,7 @@ class Video_Agent_Config:
                 or value <= 0
             ):
                 raise ValueError(
-                    f"agents.video_agent.{field_name} must be a positive integer"
+                    f"agents.local_agent.{field_name} must be a positive integer"
                 )
 
     def to_dict(self, mask_api_key: bool = True) -> Dict[str, Any]:
@@ -253,5 +201,5 @@ __all__ = [
     "Agent_Model_Config",
     "Global_Agent_Config",
     "Skill_Config",
-    "Video_Agent_Config",
+    "Local_Agent_Config",
 ]

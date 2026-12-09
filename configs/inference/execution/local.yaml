@@ -1,0 +1,21 @@
+# Universal local GPU replica pool config for `configs/inference/local.yaml`.
+# Update `gpus` to your physical GPU IDs (from `nvidia-smi`).
+# Add more entries under `replicas` with distinct ports to scale across multiple GPUs.
+
+question_workers: auto
+max_prepared_requests: auto
+question_timeout_sec: 7200
+question_retries: 1
+media_cache:
+  root: .cache/mvagent/media
+  max_bytes: 10737418240
+
+model_pools:
+  qwen3_5_9b_local:
+    replicas:
+      - gpus: [0]
+        endpoint: http://127.0.0.1:8100/v1
+        max_inflight: 1
+      # - gpus: [1]
+      #   endpoint: http://127.0.0.1:8101/v1
+      #   max_inflight: 1

@@ -9,26 +9,24 @@ import yaml
 from .agent_config import (
     Agent_Model_Config,
     Global_Agent_Config,
-    Video_Agent_Config,
+    Local_Agent_Config,
 )
 from .model_config import ModelInstanceConfig, parse_model_instance_config
 
 
 _AGENT_MODEL_ROLES = (
     ("global_agent", ("model",)),
-    ("video_agent", ("planner", "observer")),
+    ("local_agent", ("planner", "observer")),
 )
 
 _ROLE_CAPABILITY_REQUIREMENTS: dict[tuple[str, str], frozenset[str]] = {
-    ("global_agent", "skill.selector"): frozenset({"text", "structured_output"}),
-    ("video_agent", "skill.selector"): frozenset({"text", "structured_output"}),
     ("global_agent", "model"): frozenset(
         {"text", "structured_output"}
     ),
-    ("video_agent", "planner"): frozenset(
+    ("local_agent", "planner"): frozenset(
         {"text", "structured_output"}
     ),
-    ("video_agent", "observer"): frozenset(
+    ("local_agent", "observer"): frozenset(
         {"text", "video", "structured_output"}
     ),
 }
@@ -64,7 +62,7 @@ class MVAgentConfig:
     models: Dict[str, ModelInstanceConfig] = field(default_factory=dict)
     runtime: Runtime_Config = field(default_factory=Runtime_Config)
     global_agent: Global_Agent_Config = field(default_factory=Global_Agent_Config)
-    video_agent: Video_Agent_Config = field(default_factory=Video_Agent_Config)
+    local_agent: Local_Agent_Config = field(default_factory=Local_Agent_Config)
 
     def model_roles(self) -> list[tuple[str, str, Agent_Model_Config]]:
         """Return all required model-bearing roles in stable runtime order."""
@@ -73,9 +71,6 @@ class MVAgentConfig:
             agent = getattr(self, agent_name)
             for role_name in role_names:
                 roles.append((agent_name, role_name, getattr(agent, role_name)))
-            skill = agent.skill
-            if skill is not None and skill.enabled and skill.mode == "dynamic" and skill.selector is not None:
-                roles.append((agent_name, "skill.selector", skill.selector))
         return roles
 
     @classmethod
@@ -113,15 +108,15 @@ class MVAgentConfig:
         if not isinstance(global_agent, dict):
             raise ValueError("agents.global_agent must be a mapping")
         self.global_agent.load_from_dict(global_agent)
-        video_agent = agents.get("video_agent")
-        if not isinstance(video_agent, dict):
-            raise ValueError("agents.video_agent must be a mapping")
-        self.video_agent.load_from_dict(video_agent)
+        local_agent = agents.get("local_agent")
+        if not isinstance(local_agent, dict):
+            raise ValueError("agents.local_agent must be a mapping")
+        self.local_agent.load_from_dict(local_agent)
 
     def validate(self) -> None:
         if type(self.runtime.video_concurrency) is not int or self.runtime.video_concurrency < 1:
             raise ValueError("runtime.video_concurrency must be a positive integer")
-        """Validate every required GlobalAgent and VideoAgent model role."""
+        """Validate every required GlobalAgent and LocalAgent model role."""
         from models.llm.api.client import available_api_llm_providers
         from models.vlm.api.client import available_api_vlm_providers
 
@@ -179,7 +174,7 @@ class MVAgentConfig:
             "runtime": self.runtime.to_dict(),
             "agents": {
                 "global_agent": self.global_agent.to_dict(),
-                "video_agent": self.video_agent.to_dict(),
+                "local_agent": self.local_agent.to_dict(),
             },
         }
 

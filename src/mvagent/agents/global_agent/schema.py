@@ -17,9 +17,9 @@ _ANSWER_PARAMETERS_SCHEMA = {
 _ANALYZE_VIDEOS_PARAMETERS_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["videoagent_request"],
+    "required": ["localagent_request"],
     "properties": {
-        "videoagent_request": {
+        "localagent_request": {
             "type": "array",
             "minItems": 1,
             "items": {
@@ -128,7 +128,7 @@ def build_global_decision_schema(
     schemas = deepcopy(_GLOBAL_ACTION_PARAMETER_SCHEMAS)
     if video_ids is not None:
         ids = list(video_ids)
-        requests = schemas["analyze_videos"]["properties"]["videoagent_request"]
+        requests = schemas["analyze_videos"]["properties"]["localagent_request"]
         requests["maxItems"] = len(ids)
         requests["items"]["properties"]["video_id"] = {"enum": ids}
         # Linear-size alternatives allocate text space by actual request count.

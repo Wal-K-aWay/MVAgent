@@ -1,0 +1,43 @@
+# Universal OpenAI-compatible multimodal API config (no local GPU required).
+# Export your API key before running:
+#   export OPENAI_API_KEY="your-api-key"
+
+models:
+  vlm_api:
+    type: api_vlm
+    provider: openai_compatible
+    api_base: https://api.openai.com/v1
+    model_name: gpt-4o
+    api_key: OPENAI_API_KEY
+    temperature: 0.0
+    top_p: 1.0
+    max_tokens: 2048
+    max_videos_per_request: 4
+    max_video_frames_per_request: 128
+    video_mode: video_url
+    timeout_sec: 180
+    max_retries: 2
+
+runtime:
+  output_dir: outputs
+  cache_dir: .cache/mvagent
+  video_concurrency: 2
+
+agents:
+  global_agent:
+    model:
+      model_type: vlm_api
+    max_steps: 5
+    max_videos_per_watch: 4
+    skill:
+      enabled: false
+
+  local_agent:
+    planner:
+      model_type: vlm_api
+    observer:
+      model_type: vlm_api
+    max_steps: 5
+    max_ranges_per_action: 8
+    skill:
+      enabled: false

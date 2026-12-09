@@ -1,129 +1,161 @@
-# MVAgent：多视频理解与免训练 Skill 自进化
+<div align="center">
 
-MVAgent 接收一个问题和多个视频，由 **GlobalAgent** 管理全局取证，每个视频对应一个 **VideoAgent**。
-研究目标是在冻结模型权重和框架的前提下，优化两个角色的skill文本，让系统选择适用策略并提高回答准确率。
-当前包含无反馈一次生成、分角色反馈优化，以及可复核的正负实验记录；**尚未证明自进化稳定优于强一次生成基线**。
+# MVAgent: Per-Video Agents under Global Coordination for Multi-Video Understanding
 
-这是面向新研究员的普通服务器交接版本，不依赖原作者的Modal账号、私有会话说明或远端控制器。
-新环境使用H20，GPU数量和Actor/Judge资源分配由接手者按实际资源配置；历史H100结果仅作为参考。
+Kewei Wei<sup>*</sup>, XueXiang Wen, Bocheng Hu, Weili Xu, Haiyang Yu, <i>Kaiyue Zhou</i>, <i>Gaoang Wang</i>
 
-当前研究排程唯一入口是[skill自进化推进方案](docs/skill-experiment-plan.md)：**无skill和无反馈一次生成只读复用，不再生成或评测**，新硬件、缓存缺失和恢复场景也不例外。
-先完成安装，再按运行手册用非空进化父库476532做**自有视频单题演示 → 十任务小规模推理 → Train父子库机制测量**。
-单题演示不要求下载完整CrossVid，也不需要Judge或optimizer；研究历史可以在第一次成功运行后阅读。
+[![arXiv](https://img.shields.io/badge/arXiv-2611.29154-b31b1b.svg)](https://arxiv.org/abs/2611.29154)
+[![Releases](https://img.shields.io/badge/GitHub-Results-blue.svg)](https://github.com/Wal-K-aWay/MVAgent/releases)
+[![Python 3.12+](https://img.shields.io/badge/Python-3.12+-green.svg)](https://www.python.org/)
 
-| 从哪里开始 | 内容 |
-|---|---|
-| 1. [新服务器运行手册](docs/server-runbook.md) | 安装、模型与资源配置、首次运行及成功判据，再进入批量研究 |
-| 2. [数据下载与预处理](docs/data-preparation.md) | 做benchmark前阅读：CrossVid历史缺失文件恢复、一键预处理、CVBench/MVU-Eval布局 |
-| 3. [研究推进方案](docs/skill-experiment-plan.md) | 当前目标、实验顺序、停止规则与待完善的进化能力 |
-| 4. [研究交接](docs/research-handoff.md) | 架构、真实实现状态、已有结果、限制与未完成项 |
-| 5. [研究资源目录](src/mvagent/skills/skill_sets/research-20261022/README.md) | 16份原字节skill快照、用途与SHA；不自动启用 |
-| 历史参考：[固定基线协议](docs/baseline-reproduction.md) | 原H100流程留档，不是当前重跑指令 |
+<p align="center">
+  <img src="assets/mvagent_paradigm.png" alt="Multi-video understanding paradigms" width="95%" />
+</p>
 
-全部文档按“当前操作、方法规范、历史证据”分类见[文档索引](docs/README.md)。
+</div>
 
-## 获取代码
+**MVAgent** is a training-free, two-level agent framework for multi-video understanding. Instead of crowding per-video observation planning and cross-video reasoning into one central controller, MVAgent assigns a dedicated **LocalAgent** to each video while a **GlobalAgent** coordinates cross-video reasoning and joint clip inspection.
 
-从`main`获取整合后的交接版本；原`codex/research-handoff-20261022`分支和研究提交历史继续保留。不要使用未同步的旧共享工作区替代：
+### Highlights
+
+- **Decoupled Two-Level Coordination**: Each `LocalAgent` independently plans observations and keeps a private history for its own video; `GlobalAgent` orchestrates delegation, joint observation, and cross-video judgment.
+- **Consistent Accuracy Gains**: Across **CVBench**, **MVU-Eval**, and **CrossVid**, MVAgent improves aggregate scores by **+5.1 pp** over Single-pass inference and **+5.0 pp** over the strongest prior agent on Qwen3.5 backbones (**+4.3 pp** over Single-pass on GPT-6-sol).
+- **1.8–2.7× Faster Inference**: Compact per-call generation and private local histories substantially reduce runtime compared to prior agents of comparable size on identical hardware.
+
+---
+
+## Overview
+
+<p align="center">
+  <img src="assets/mvagent_overview.png" alt="Overview of MVAgent" width="95%" />
+</p>
+<p align="center">
+  <em>Overview of MVAgent. GlobalAgent coordinates one LocalAgent per video and supports joint observation of selected clips across videos, updating global history while keeping detailed local observations private.</em>
+</p>
+
+---
+
+## Main Results
+
+Evaluation on **CVBench**, **MVU-Eval**, and **CrossVid** (Table 2 in [arXiv:2611.29154](https://arxiv.org/abs/2611.29154)):
+
+| Backbone | Method | CVBench ↑ | MVU-Eval ↑ | CrossVid ↑ | Time (s/q) ↓ |
+|---|---|---:|---:|---:|---:|
+| **AgentCVR-8B** | AgentCVR | 56.9 | 44.0 | 38.8 | 153.8 |
+| **Qwen3.5-9B** | Single-pass | 62.1 | 46.3 | 31.7 | 9.5 |
+| | LensWalk | 56.3 | 36.3 | 26.4 | 158.7 |
+| | Video-RSI | 58.0 | 46.7 | 30.8 | 116.4 |
+| | **MVAgent** | **64.5** *(+2.4)* | **50.5** *(+4.3)* | **38.5** *(+6.8)* | **59.6** *(1.95×)* |
+| **Qwen3.5-35B-A3B** | Single-pass | 64.2 | 49.2 | 33.2 | 11.3 |
+| | LensWalk | 55.4 | 33.7 | 22.2 | 217.3 |
+| | Video-RSI | 62.4 | 51.4 | 34.6 | 307.2 |
+| | **MVAgent** | **67.5** *(+3.3)* | **54.3** *(+5.1)* | **42.7** *(+9.4)* | **122.4** *(1.78×)* |
+| **Qwen3.5-27B** | Single-pass | 68.1 | 53.8 | 41.7 | 17.9 |
+| | LensWalk | 62.1 | 36.6 | 34.3 | 249.5 |
+| | Video-RSI | 68.2 | 54.8 | 44.5 | 266.3 |
+| | **MVAgent** | **70.5** *(+2.4)* | **58.2** *(+4.3)* | **49.3** *(+7.6)* | **121.8** *(2.05×)* |
+| **GPT-6-sol** | Single-pass | 75.5 | 67.7 | 57.3 | – |
+| | **MVAgent** | **78.2** *(+2.7)* | **71.2** *(+3.5)* | **63.9** *(+6.6)* | – |
+
+*Gains in parentheses are over Single-pass inference with the same backbone; Time speedups compare MVAgent against the fastest same-model agent baseline.*
+
+---
+
+## Efficiency & Execution Analysis
+
+Online inference statistics pooled across the three Qwen3.5 backbones (Table 3 in [arXiv:2611.29154](https://arxiv.org/abs/2611.29154)):
+
+| Method | Plan Calls | Visual Calls | Frames / Question | Output Tokens / Call |
+|---|---:|---:|---:|---:|
+| LensWalk | 4.6 | 14.1 | 151.9 | 234.5 |
+| Video-RSI | 3.9 | 2.1 | 41.9 | 842.1 |
+| AgentCVR-8B | 5.3 | 1.7 | 71.9 | 1,005.4 |
+| **MVAgent** | **9.0** | **3.6** | **109.9** | **137.5** |
+
+<p align="center">
+  <img src="assets/mvagent_efficiency_tokens.png" alt="Mean output tokens per question" width="65%" />
+</p>
+<p align="center">
+  <em>Mean output tokens per question (Figure 3). MVAgent keeps per-call generation concise across both GlobalAgent and LocalAgent.</em>
+</p>
+
+<p align="center">
+  <img src="assets/mvagent_execution_patterns.png" alt="Controller input growth and accuracy by model calls" width="65%" />
+</p>
+<p align="center">
+  <em>Controller input growth (a) and accuracy (b) grouped by total model calls across Qwen3.5 models (Figure 4a–b).</em>
+</p>
+
+---
+
+## Quickstart
+
+### 1. Installation
 
 ```bash
-git clone --depth 1 https://github.com/Wal-K-aWay/MVAgent.git
+git clone https://github.com/Wal-K-aWay/MVAgent.git
 cd MVAgent
-git rev-parse HEAD
-```
 
-记录实际commit。交接、入口精简与研究方案通过[PR #4](https://github.com/Wal-K-aWay/MVAgent/pull/4)、[PR #5](https://github.com/Wal-K-aWay/MVAgent/pull/5)、[PR #6](https://github.com/Wal-K-aWay/MVAgent/pull/6)整合，采用普通Merge commit保留原提交；旧分支、Release和已完成实验不删除。
-源码压缩包不含Release中的结果附件，结果下载见下文。新运行使用新的输出目录。
-
-## Installation
-
-在**计算服务器**上使用Linux x86_64、Python 3.12及可用的NVIDIA驱动，先安装[uv](https://docs.astral.sh/uv/getting-started/installation/)。
-系统需有FFmpeg/ffprobe与视频解码所需共享库；历史基础环境为CUDA 12.8.1、Ubuntu 22.04。
-例如Debian/Ubuntu系统依赖为`ffmpeg libgl1 libglib2.0-0`，由有权限的管理员或容器环境提供。
-
-```bash
+# Lightweight install (API demo & CPU tests)
 uv venv --python 3.12 .venv
 source .venv/bin/activate
-uv pip install -r requirements.txt 'flashinfer-python==0.6.6' 'triton==3.6.0'
-export PYTHONPATH="$PWD/src:$PWD${PYTHONPATH:+:$PYTHONPATH}"
-uv pip check
-python -c 'from models.vlm.local.sync_server import execution_profile; print(execution_profile())'
-python eval/agent_eval/run.py --help
-python scripts/evolve_skills.py --help
+uv pip install -e .
 ```
 
-这是历史固定依赖要求，不是已经验收的新H20镜像或完整传递依赖锁。
-`decord==0.6.0`上游wheel可能有Python标签问题；不要跳过安装错误后声称成功复现。
-硬件变更后的容量和小规模推理检查由接手研究员在新服务器完成，`seed=0`本身不保证跨硬件逐token一致。
-完整模型下载、GPU配置及服务命令见[运行手册](docs/server-runbook.md)。
-
-## 数据准备入口
-
-CrossVid当前Hugging Face版本缺少行为视频，**不能只下载当前版本就开始实验**。
-一键入口使用固定当前版本获取主数据，再从固定历史版本补齐`videos/behavior/`，核验后调用现有预处理：
+For local GPU vLLM inference, install the pinned GPU stack:
 
 ```bash
-export DATA_ROOT=/srv/mvagent/data  # 改成服务器上有足够空间的目录
-python scripts/prepare_crossvid_data.py --root "$DATA_ROOT/crossvid"
+uv pip install -r requirements.txt 'flashinfer-python==0.6.6' 'triton==3.6.0'
+uv pip install --no-deps -e .
 ```
 
-它在新计算服务器上执行下载与CPU媒体处理，不需要模型GPU；下载/编码并发可配置。
-当前版本、历史commit、2416个缺失视频、存储需求、续跑与验收细节见[数据指南](docs/data-preparation.md)。
-CVBench和MVU-Eval的准备也在该指南中。后续skill优化只使用CrossVid，另外两套benchmark保留用于最终评估。
-原Train80/Cal40/Gate176、补充365和计划400清单已原字节保存到`configs/skill_evolution/splits/research_*.json`，
-**这些是已有开发数据，不能当作独立Test**；不要为了统一seed重新生成历史清单。
+### 2. Single-Question Demo
 
-## CrossVid 2500评测清单
+#### Option A: API Demo (No Local GPU Required)
 
-已有成绩使用的固定清单是
-[`configs/skill_evolution/splits/crossvid_lite2500_eval_seed20260919.json`](configs/skill_evolution/splits/crossvid_lite2500_eval_seed20260919.json)，
-共2500题、十任务（含239题CCQA）。评测时必须显式传
-`--benchmarks crossvid --split-manifest configs/skill_evolution/splits/crossvid_lite2500_eval_seed20260919.json`。
-不传筛选参数时会读取完整CrossVid；`--limit 2500`不代表此划分。
-各任务题数、SHA和旧题号数组的区别见[清单说明](configs/skill_evolution/splits/README.md#crossvid-lite2500正式评测入口)，
-完整运行与评分命令见[服务器手册](docs/server-runbook.md#41-复现crossvid-lite2500)。
+Edit [configs/inference/api.yaml](configs/inference/api.yaml) with your `api_base` and `model_name`, export your API key, and run:
 
-## 实现与接口
+```bash
+export OPENAI_API_KEY="your-api-key"
 
-| 目录/入口 | 职责 |
-|---|---|
-| `src/mvagent/` | Global/Video循环、动作、记忆、自动选卡与注入 |
-| `src/models/` | API客户端、本地同步模型服务、模型池与调用审计 |
-| `src/skill_evolution/configs/` | 搜索与优化模型配置解析 |
-| `src/skill_evolution/infra/` | 库快照、编辑、角色轨迹、反馈格式、调用留存 |
-| `src/skill_evolution/algorithms/one_shot/` | 一次生成基线实现，保留但不再运行 |
-| `src/skill_evolution/algorithms/rolewise/` | 现有空库起点闭环；非空继续进化与禁止回补保护待补，当前不能fresh启动 |
-| `eval/` | 数据契约、官方评分、完整rollout与评估协调；`src/`不依赖评测包 |
-| `scripts/generate_skills.py`、`scripts/evolve_skills.py` | 一次生成与反馈优化公开入口 |
-| `tests/`、`docs/` | 回归检查、运行说明、协议与实验结论 |
+python demo.py \
+  --config configs/inference/api.yaml \
+  --video /path/to/video_a.mp4 \
+  --video /path/to/video_b.mp4 \
+  --question "What happens in both videos, and how do they differ?" \
+  --output outputs/demo_api
+```
 
-Global动作是`analyze_videos / watch_videos / answer`，Video动作是`observe / finish`。
-Global看不到Video内部轨迹；Video不自动得到Global原题、其他视频或Global skill。
-两个角色各自自然选择至多一张卡或none；Selector读`when_to_use`，Actor只得到`strategy`。
-Global整题、Video单次请求沿用首次选择。完整边界见[运行时说明](src/mvagent/skills/README.md)。
+#### Option B: Local GPU Demo (vLLM)
 
-默认rolewise仍使用旧轨迹表示；新事件formatter已用于诊断，但未接入默认循环。
-跨轮失败经验、候选池、任意换目录resume均未实现。不要把已保存的改进设想当作现有算法。
-[运行手册](docs/server-runbook.md)给出非空父库接入与分区评估。先按研究方案测试476532父库及1275c1/229e74机制候选，
-继续进化CLI需先补非空起点和禁止回补保护；保留一次生成和旧rolewise接口不代表本轮允许运行。
+Update `model_name` in [configs/inference/local.yaml](configs/inference/local.yaml) to your local weights path and set your GPU index in [configs/inference/execution/local.yaml](configs/inference/execution/local.yaml), then run:
 
-## 已有结果与复核边界
+```bash
+python demo.py \
+  --config configs/inference/local.yaml \
+  --execution-config configs/inference/execution/local.yaml \
+  --video /path/to/video_a.mp4 \
+  --video /path/to/video_b.mp4 \
+  --question "What happens in both videos, and how do they differ?" \
+  --output outputs/demo_local
+```
 
-- [DeepSeek一次生成全量结果](docs/deepseek-skill-full-results.md)：9B/27B/35B-A3B各5321题，四个正点差、五个负点差，没有一致收益。
-- [旧轮研究结果](docs/skill-exploration-results.md)：8881评分题次、661个不同开发题；包括手写、固定/自然选择、角色组合与模型迁移。
-- [反馈格式与分角色实验](docs/skill-feedback-iteration-20261022.md)：12个完整候选、3552评分题次，零新接受；新恢复Video记录的核验等级见原文。
-- [研究总交接](docs/research-handoff.md)：哪些正信号未保持、哪些比较换了对照，以及“强制watch救回约47%错题”尚未严格复现。
+For custom API providers, hybrid LLM + VLM setups, or multi-GPU pools, see the [Configuration Guide](configs/inference/README.md).
 
-公开逐题答案、文本轨迹和Judge记录通过Release附件分发，不放入Git提交历史：
+---
 
-| 结果 | 下载 |
-|---|---|
-| MVAgent无skill三模型 | [mvagent-results-20261019](https://github.com/Wal-K-aWay/MVAgent/releases/tag/mvagent-results-20261019) |
-| MVAgent＋DeepSeek skill三模型 | [mvagent-skill-results-20261021](https://github.com/Wal-K-aWay/MVAgent/releases/tag/mvagent-skill-results-20261021) |
-| E2E及其他历史对比方法 | [Release目录](https://github.com/Wal-K-aWay/MVAgent/releases)；实现不回填本公开代码树 |
+## Citation
 
-核对附件SHA256。新研究的完整raw/Judge缓存/优化器请求仍留原Modal volume，未随这次源码交接发布；
-当前库和split可以直接用于新实验，但不能仅凭它们重建全部旧运行或直接`--resume`。
-本仓库不包含模型权重、视频、凭据、私人AGENTS/会话笔记。更多目录与历史来源见[仓库说明](docs/repository.md)。
+If you find MVAgent useful in your work, please cite our paper:
 
-后续开发按[Skill自进化研究推进方案](docs/skill-experiment-plan.md)推进：只读复用无skill与一次生成结果，通过基础机制实验决定反馈、编辑和连续进化功能的完善，不重复基线或铺开模型/卡片组合。
+```bibtex
+@misc{wei2026mvagentpervideoagentsglobal,
+      title={MVAgent: Per-Video Agents under Global Coordination for Multi-Video Understanding},
+      author={Kewei Wei and XueXiang Wen and Bocheng Hu and Weili Xu and Haiyang Yu and Kaiyue Zhou and Gaoang Wang},
+      year={2026},
+      eprint={2611.29154},
+      archivePrefix={arXiv},
+      primaryClass={cs.AI},
+      url={https://arxiv.org/abs/2611.29154},
+}
+```

@@ -1,80 +1,87 @@
-# 系统推理配置
+# Configuration Guide
 
-- 本目录：模型、Agent 与 Skill 开关（MVAgent 配置）。
-- `execution/`：模型池（每个副本的 GPU、端点、`max_inflight`）、问题 worker 与超时（ExecutionConfig）。
-
-## 固定评测方案
-
-下表记录历史H100参考协议。新H20研究服务器不固定GPU总数或Actor/Judge配额，按[服务器手册](../../docs/server-runbook.md)配置实际资源；变更硬件后保留独立运行身份，不声称已验证跨硬件等价。
-
-Qwen3.5 的 MVAgent 评测使用下表；推理实现以
-[`sync_server.py`](../../src/models/vlm/local/sync_server.py) 为准。
-
-| 项目 | 固定设置 |
+| File | Purpose |
 |---|---|
-| 模型与精度 | Qwen3.5-9B / 27B / 35B-A3B，全部 BF16 |
-| GPU 与并行 | 8×H100，每卡加载一个完整模型；8 个独立 TP=1/DP=1 副本，每卡并发 1，非 vLLM 原生 DP=8 |
-| 执行 profile | `qwen35-bf16-flashinfer-sync`，`uni`、进程内同步 eager；Agent 整题固定副本（sticky session） |
-| 内核 | FlashInfer GDN prefill、原生 GemmaRMSNorm（禁用该算子的内部编译） |
-| 生成 | 引擎和请求均固定 `seed=0`、`temperature=0`、thinking 关闭；不随日期、题号或运行次数更换 seed |
-| 有效采样默认值 | `top_p=1`、`top_k=0`（不限制）、`min_p=0`；`presence_penalty=0`、`frequency_penalty=0`、`repetition_penalty=1` |
-| 容量 | context 131072、prefill 32768、max_num_seqs 1、显存比例 0.94、expandable segments |
-| 缓存 | 正常解码 KV 开启，prefix/MM processor cache 关闭；E2E 复用固定帧缓存并核对输入哈希 |
-| 版本 | vLLM 0.19.1、torch 2.10.0、transformers 4.57.6、xgrammar 0.2.2、FlashInfer 0.6.6、Triton 3.6.0 |
-| 视觉输入 | 每次最多 512 帧、最长边 448 |
-| MVAgent 预算 | 每次最多 512 帧、2048 输出 token；Global/Video 各最多 5 步；主动 answer 决策直接提交 parameters.answer，循环耗尽复用仅允许answer的决策接口；两者 reason 无字符硬上限；取证 reason 仍限1200字符，答案保持开放非空字符串 |
-| MVAgent 等待时限 | 服务 1800 秒、客户端 1860 秒、整题 7200 秒 |
-| HTTP 请求体 | 最大 2 GiB；这是视频传输大小限制，与帧数、上下文和生成预算分别校验 |
+| [`api.yaml`](api.yaml) | Multimodal API config (`api_vlm`, no GPU needed) |
+| [`local.yaml`](local.yaml) | Local vLLM config (`local_vllm`, Qwen3.5 9B / 27B / 35B-A3B) |
+| [`execution/local.yaml`](execution/local.yaml) | Local GPU replica pool paired with `local.yaml` (`--execution-config`) |
 
-Global 使用简洁角色 System，VideoAgent 保持原 instruction 边界；历史方法与实测结果统一见 [实验记录](../../docs/experiments.md)。
+---
 
-这是三模型正式评测的唯一配置，不使用配置版本编号。池级 DP=8 指8个独立单卡 worker，
-每个引擎 TP=1/DP=1；复用整题副本租约，Global/Video/Selector在同一副本串行调用，题间分配到空闲卡。
-已有任务和 resume 继续使用各自冻结源码，包括当时记录的服务名称；不把新客户端接到旧冻结服务。
-服务身份同时校验实际配置、依赖版本和源码哈希，名称简化不放宽校验。
+## 1. Runtime Config (`--config`)
 
-逐请求响应始终包含 `usage.prompt_tokens_details.cached_tokens`（未命中也返回0），以及
-`audit.cache_hit_rate = cached_tokens / usage.prompt_tokens`，范围0–1，分母不包含输出 token。
-计数来自 vLLM `RequestOutput.num_cached_tokens`；缺失或越界报错，不伪造0。
-当前prefix关闭，实际计数应为0；保留计数字段不代表启用跨请求缓存。
-本项目直接调用`LLM`，同步封装返回这些观测字段，不使用OpenAI前端的`--enable-prompt-tokens-details`开关。
-服务 `requests.jsonl` 保存 usage 与命中率；E2E 的 request 记录、Agent 的 model_response 事件同样保留。
-汇总命中率用 `sum(cached_tokens)/sum(prompt_tokens)`，不对逐请求比例简单平均。
+Every run requires a runtime YAML with three sections: `models`, `runtime`, and `agents`.
 
-已验收同配置的常规评测只跑一遍，不每批重复一致性矩阵；继续保存源码与配置快照、输入哈希、完整 token 和服务身份。
-2026-10-13用户确认继续使用上述设置；非零温度与惩罚仅用于冻结实验副本，未启用到正式配置。
-惩罚项沿用锁定vLLM版本的默认值，不向当前严格接口额外传入这些字段。
-只有相关执行条件改变、新故障证据或用户明确要求，才对受影响部分做小规模复核。
-新建抽样/打乱也默认 seed 0；已有 split、面板与冻结运行沿用原 manifest，不重新抽题。
-已有一致性证据及限制见 [实验记录](../../docs/experiments.md) 和
-[Agent 文档](../../eval/agent_eval/README.md)；不将有限实测写成任意输入的绝对保证。
+```yaml
+models:
+  vlm_api:
+    type: api_vlm                # api_vlm | api_llm | local_vllm
+    provider: openai_compatible  # see supported providers below
+    api_base: https://api.openai.com/v1
+    model_name: gpt-4o
+    api_key: OPENAI_API_KEY      # env var name (never hardcode keys)
+    temperature: 0.0
+    max_tokens: 2048
+    max_videos_per_request: 4
+    max_video_frames_per_request: 128
+    video_mode: video_url
 
-## 配置入口
+runtime:
+  output_dir: outputs
+  cache_dir: .cache/mvagent
+  video_concurrency: 2           # parallel LocalAgents per question
 
-执行文件名中的 `modal_`/`h200` 和八副本布局是历史模板，不依赖Modal。普通服务器在本地副本中调整GPU索引、端口和副本数；历史参考硬件为H100。
-
-| 文件 | 用途 |
-|---|---|
-| `modal_qwen35_35b_a3b_no_skill.yaml` | 35B-A3B 无 Skill 基线，统一 BF16 同步推理配置，权重路径为 `/weights` |
-| `execution/modal_h200x8.yaml` | 35B 八卡执行池：每卡一个完整副本（TP=1），本机端点 8100–8107，每副本并发 1 |
-| `modal_qwen35_9b_no_skill.yaml`、`modal_qwen35_27b_no_skill.yaml` | 9B、27B 无 Skill 基线；除模型名、权重路径外与 35B 使用相同推理设置 |
-| `execution/modal_h200x8_qwen35_9b.yaml`、`execution/modal_h200x8_qwen35_27b.yaml` | 对应模型的八卡执行池：每卡一个副本（TP=1），每副本并发 1 |
-
-模型池只接受本机 `127.0.0.1` 端点，并会校验本机 vLLM 进程与 GPU 绑定，因此运行时与
-vLLM 必须在同一个容器内。在节点内运行：
-
-2026-10-13：三个 BF16 Actor 配置的请求等待均为1860秒，与共享同步服务的1800秒上限对应。
-本目录的执行配置整题时限为7200秒，容纳多步Agent轨迹；模型、Prompt、2048输出token及Global/Video各5步不变。
-改变运行配置须创建新结果目录，保留原配置快照。
-
-```bash
-PYTHONPATH=src python eval/agent_eval/run.py \
-  --config configs/inference/modal_qwen35_35b_a3b_no_skill.yaml \
-  --execution-config configs/inference/execution/modal_h200x8.yaml \
-  --dataset-root /assets --benchmarks cvbench mvu_eval \
-  --output <新的输出目录>
+agents:
+  global_agent:
+    model: { model_type: vlm_api }     # text-only: api_llm / api_vlm / local_vllm
+    max_steps: 5
+    max_videos_per_watch: 4
+  local_agent:
+    planner: { model_type: vlm_api }   # text-only: api_llm / api_vlm / local_vllm
+    observer: { model_type: vlm_api }  # visual: must be api_vlm or local_vllm
+    max_steps: 5
+    max_ranges_per_action: 8
 ```
 
-固定评测不调整 `max_inflight=1`；另行研究并发时使用独立配置、输出目录和相应验收，不混入固定基线。
-Skill 字段（`mode: dynamic`、`selection_scope`、`selector`、`embedding`）见
-[`src/mvagent/skills/README.md`](../../src/mvagent/skills/README.md)。
+### Supported Model Types & Providers
+
+| `type` | `provider` | Notes |
+|---|---|---|
+| `api_vlm` | `openai_compatible`*, `dashscope`, `bigmodel`, `anthropic_compatible`*, `minimax_anthropic` | Full text + video support; `video_mode` must be `video_url` |
+| `api_llm` | `deepseek`, `anthropic_compatible`*, `minimax_anthropic` | Text-only (for `global_agent.model` / `local_agent.planner`); no visual fields |
+| `local_vllm` | *(not needed)* | Set `model_name` to local weights path; pair with `--execution-config` |
+
+*\* Requires `api_base`. Always pass an environment variable name in `api_key` (e.g., `OPENAI_API_KEY`).*
+
+### Hybrid Planner + Observer (Optional)
+
+You can mix a text LLM for planning with a VLM for video observation by declaring two entries under `models:` and referencing them separately under `agents.global_agent.model` / `agents.local_agent.planner` vs `agents.local_agent.observer`.
+
+---
+
+## 2. Execution Config (`--execution-config`, Local GPU Only)
+
+Required when using `type: local_vllm`. The key under `model_pools` must match the model name in `--config`. Add more entries under `replicas` with distinct GPU IDs and localhost ports to scale across GPUs:
+
+```yaml
+question_workers: auto
+max_prepared_requests: auto
+question_timeout_sec: 7200
+model_pools:
+  qwen3_5_9b_local:
+    replicas:
+      - gpus: [0]
+        endpoint: http://127.0.0.1:8100/v1
+        max_inflight: 1
+      # - gpus: [1]
+      #   endpoint: http://127.0.0.1:8101/v1
+      #   max_inflight: 1
+```
+
+---
+
+## 3. Validate Before Running
+
+```bash
+python -c "from mvagent.configs import MVAgentConfig; MVAgentConfig.from_yaml('configs/inference/local.yaml')"
+```

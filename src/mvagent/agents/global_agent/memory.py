@@ -87,10 +87,10 @@ class GlobalAgentMemory:
                     "analyze_videos stores errors on individual outcomes."
                 )
             normalized_outcomes = self._normalize_analyze_outcomes(outcomes)
-            requests = event["parameters"].get("videoagent_request")
+            requests = event["parameters"].get("localagent_request")
             if not isinstance(requests, list):
                 raise ValueError(
-                    "analyze_videos parameters require videoagent_request."
+                    "analyze_videos parameters require localagent_request."
                 )
             requested_pairs = [
                 (
@@ -135,7 +135,7 @@ class GlobalAgentMemory:
     def _normalize_analyze_outcomes(
         outcomes: Sequence[Mapping[str, Any]] | None,
     ) -> list[dict[str, Any]]:
-        """Validate the small public envelope for each VideoAgent run."""
+        """Validate the small public envelope for each LocalAgent run."""
         if not outcomes:
             raise ValueError("analyze_videos requires at least one outcome.")
         normalized: list[dict[str, Any]] = []

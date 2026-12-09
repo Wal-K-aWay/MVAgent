@@ -5,8 +5,6 @@ from collections.abc import Mapping
 from typing import Any, Iterable, Sequence
 
 from mvagent.agents.base import BaseAgent
-from mvagent.skills import SkillBank
-from mvagent.skills.selection import select_skills
 from models.vlm.base import VLMClient
 from mvagent.utils.media import (
     MIN_TEMPORAL_VIDEO_FRAMES,
@@ -40,9 +38,7 @@ class GlobalAgent(BaseAgent):
         video_paths: Mapping[str, str] | None = None,
         cache_dir: str | None = None,
         max_videos_per_watch: int = 4,
-        decision_skill: str | SkillBank = "",
-        skill_selector_model: Any | None = None,
-        skill_selection_scope: str = "decision",
+        decision_skill: str = "",
     ) -> None:
         super().__init__(
             name="global_agent",
@@ -50,13 +46,7 @@ class GlobalAgent(BaseAgent):
             system_prompt=GLOBAL_AGENT_SYSTEM_PROMPT,
         )
         self.question = str(question)
-        self.skill_selector_model = skill_selector_model
-        if skill_selection_scope not in ('decision', 'task'):
-            raise ValueError('Skill selection scope must be decision or task')
-        self.skill_selection_scope = skill_selection_scope
-        self._skill_selection_cache = {}
-
-        self.decision_skill = decision_skill if isinstance(decision_skill, SkillBank) else str(decision_skill or "").strip()
+        self.decision_skill = str(decision_skill or "").strip()
         self.memory = GlobalAgentMemory()
         self.video_ids = [str(video_id) for video_id in video_ids]
         if not self.video_ids or len(self.video_ids) != len(set(self.video_ids)):
@@ -179,20 +169,6 @@ class GlobalAgent(BaseAgent):
         )
         watch_videos_available = "watch_videos" in available_action_names
         action_history_view = self.memory.render_action_history()
-        skill = self.decision_skill
-        if isinstance(skill, SkillBank):
-            selection = select_skills(skill,
-                selection_cache=self._skill_selection_cache if self.skill_selection_scope == 'task' else None,
-                role="global",
-                has_evidence=bool(self.memory.reports or self.memory.watch_results), task=self.question,
-                state=dict(history=action_history_view,
-                           videos={vid: {"duration_sec": meta["duration_sec"]}
-                                   for vid, meta in self.video_metadata.items()} or self.video_ids),
-                decide=(self.decide_json if self.skill_selector_model is None else
-                        lambda *args, **kwargs: self.decide_json(*args, model=self.skill_selector_model, **kwargs)))
-            if selection["status"] != "ok":
-                return selection
-            skill = selection["value"]
         prompt = build_global_decision_prompt(
             question=self.question,
             videos=(
@@ -209,7 +185,7 @@ class GlobalAgent(BaseAgent):
                 if self.visual_model is not None
                 else 1
             ),
-            decision_skill=skill,
+            decision_skill=self.decision_skill,
         )
         return self.decide_json(
             prompt,
@@ -249,8 +225,8 @@ class GlobalAgent(BaseAgent):
                 raise ValueError("answer requires a non-empty parameters.answer.")
             parameters["answer"] = answer
         elif action == "analyze_videos":
-            parameters["videoagent_request"] = self.validate_video_analyses(
-                parameters.get("videoagent_request") or []
+            parameters["localagent_request"] = self.validate_video_analyses(
+                parameters.get("localagent_request") or []
             )
         elif action == "watch_videos":
             instruction = str(parameters.get("instruction") or "").strip()
@@ -270,24 +246,24 @@ class GlobalAgent(BaseAgent):
 
     def validate_video_analyses(
         self,
-        videoagent_request: Iterable[dict[str, Any]],
+        localagent_request: Iterable[dict[str, Any]],
     ) -> list[dict[str, str]]:
         known_video_ids = set(self.video_ids)
 
         normalized: list[dict[str, str]] = []
         seen_video_ids: set[str] = set()
-        for request in videoagent_request:
+        for request in localagent_request:
             if not isinstance(request, dict):
-                raise ValueError("VideoAgent requests must be objects.")
+                raise ValueError("LocalAgent requests must be objects.")
             video_id = str(request.get("video_id") or "").strip()
             instruction = str(request.get("instruction") or "").strip()
             if not video_id or not instruction:
                 raise ValueError(
-                    "VideoAgent requests require video_id and a non-empty instruction."
+                    "LocalAgent requests require video_id and a non-empty instruction."
                 )
             if video_id not in known_video_ids:
                 raise ValueError(
-                    f"Unknown video in VideoAgent request: {video_id}"
+                    f"Unknown video in LocalAgent request: {video_id}"
                 )
             if video_id in seen_video_ids:
                 raise ValueError(

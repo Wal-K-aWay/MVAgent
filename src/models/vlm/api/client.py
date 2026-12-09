@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from models.pool import media_preparation_slot
 import base64
+from io import BytesIO
+import math
 import mimetypes
 import time
 from dataclasses import dataclass, field
@@ -84,6 +86,108 @@ def _video_url_for_request(video_path: str) -> str:
                read_seconds=read_seconds, base64_seconds=time.monotonic() - encoding,
                source_bytes=len(data))
     return f"data:{mime_type};base64,{encoded}"
+
+
+def _video_media_io_kwargs(
+    inputs: list[tuple[str, str]], fps: Optional[float], frame_limit: int,
+) -> Dict[str, Any]:
+    """Keep native OpenCV sampling within one call's total frame budget."""
+    # Qwen pads each video's odd frame count to a pair before model input.
+    per_video_cap = frame_limit // 2 * 2
+    if frame_limit < 2 * len(inputs):
+        raise ApiVLMError("Video frame budget must allow at least two frames per video")
+    if fps is not None:
+        fps = float(fps)
+        if not math.isfinite(fps) or fps <= 0:
+            raise ApiVLMError("Video sampling FPS must be finite and positive")
+    kwargs: Dict[str, Any] = {"num_frames": per_video_cap, "video_backend": "opencv"}
+    if fps is not None:
+        kwargs["fps"] = fps
+    if len(inputs) == 1:
+        return kwargs
+
+    import cv2
+
+    metadata: list[tuple[int, float]] = []
+    for video_id, path in inputs:
+        if path.startswith(("http://", "https://")):
+            # shortcut: remote multi-video budgeting needs a bounded local download before use.
+            raise ApiVLMError("Native multi-video budgeting requires local clips or video data URLs")
+        if path.startswith("data:"):
+            try:
+                header, encoded = path.split(",", 1)
+                if not header.startswith("data:video/") or not header.endswith(";base64"):
+                    raise ValueError("Expected a base64 video data URL")
+                stream = BytesIO(base64.b64decode(encoded, validate=True))
+                backends = cv2.videoio_registry.getStreamBufferedBackends()
+                backend = None
+                for candidate in backends:
+                    if not cv2.videoio_registry.hasBackend(candidate):
+                        continue
+                    if not cv2.videoio_registry.isBackendBuiltIn(candidate):
+                        _, abi, api = cv2.videoio_registry.getStreamBufferedBackendPluginVersion(candidate)
+                        if abi < 1 or (abi == 1 and api < 2):
+                            continue
+                    backend = candidate
+                    break
+                if backend is None:
+                    raise ValueError("No compatible OpenCV byte-stream backend")
+                capture = cv2.VideoCapture(stream, backend, [])
+            except (ValueError, cv2.error) as error:
+                raise ApiVLMError(f"Cannot probe native video metadata: {video_id}") from error
+        else:
+            capture = cv2.VideoCapture(resolve_local_path(path))
+        try:
+            count = capture.get(cv2.CAP_PROP_FRAME_COUNT)
+            source_fps = capture.get(cv2.CAP_PROP_FPS)
+            if not capture.isOpened() or not all(math.isfinite(value) and value > 0 for value in (count, source_fps)) or count < 1:
+                raise ApiVLMError(f"Cannot probe native video metadata: {video_id}")
+            metadata.append((int(count), source_fps))
+        finally:
+            capture.release()
+
+    def frame_counts(rate: Optional[float], cap: Optional[int] = None) -> list[int]:
+        counts = []
+        for count, source_fps in metadata:
+            samples = min(count, per_video_cap if cap is None else cap)
+            if rate is not None:
+                samples = max(1, min(samples, math.floor(count / source_fps * rate)))
+            counts.append(samples)
+        return counts
+
+    def fits(rate: Optional[float], cap: Optional[int] = None) -> bool:
+        return sum(count + count % 2 for count in frame_counts(rate, cap)) <= frame_limit
+
+    planned_fps = fps
+    if min(frame_counts(fps)) < 2:
+        raise ApiVLMError("Native video clips must provide at least two sampled frames each")
+    if not fits(fps):
+        # All native videos share one loader FPS; keep the highest fitting 0.1 step.
+        low, high = 1, math.floor((fps if fps is not None else max(rate for _, rate in metadata)) * 10 + 1e-9)
+        fitting = 0
+        while low <= high:
+            middle = (low + high) // 2
+            if fits(middle / 10):
+                fitting, low = middle, middle + 1
+            else:
+                high = middle - 1
+        if fitting and min(frame_counts(fitting / 10)) >= 2:
+            kwargs["fps"] = fps = fitting / 10
+        else:
+            # Lowering FPS would invalidate a short clip; cap only as much as necessary.
+            low, high = 1, per_video_cap // 2
+            fitting = 1
+            while low <= high:
+                middle = (low + high) // 2
+                if fits(fps, middle * 2):
+                    fitting, low = middle, middle + 1
+                else:
+                    high = middle - 1
+            kwargs["num_frames"] = per_video_cap = fitting * 2
+    emit_event("video_sampling_budget", frame_limit=frame_limit, planned_fps=planned_fps,
+               effective_fps=fps, num_frames=per_video_cap,
+               padded_frame_counts=dict(zip((key for key, _ in inputs), (count + count % 2 for count in frame_counts(fps)))))
+    return kwargs
 
 
 class ApiVLMClient(VLMClient):
@@ -213,6 +317,12 @@ class ApiVLMClient(VLMClient):
                 f"{self.max_videos_per_request}"
             )
         with media_preparation_slot():
+            resolved_fps = self.cfg.video_fps if fps is None else fps
+            extra_body: Dict[str, Any] = {}
+            if self.cfg.video_fps_transport == "media_io_kwargs":
+                extra_body["media_io_kwargs"] = {"video": _video_media_io_kwargs(
+                    inputs, resolved_fps, self.max_video_frames_per_request,
+                )}
             prepare_video_url = getattr(self.provider, "prepare_video_url", None)
             video_items: list[tuple[str, Dict[str, Any]]] = []
             for video_id, video_path in inputs:
@@ -230,19 +340,11 @@ class ApiVLMClient(VLMClient):
                         },
                     )
                 )
-            resolved_fps = self.cfg.video_fps if fps is None else fps
-            extra_body: Dict[str, Any] = {}
             if resolved_fps is not None:
                 if self.cfg.video_fps_transport == "content":
                     for _, video_item in video_items:
                         video_item["fps"] = resolved_fps
-                elif self.cfg.video_fps_transport == "media_io_kwargs":
-                    extra_body = {
-                        "media_io_kwargs": {
-                            "video": {"fps": resolved_fps},
-                        }
-                    }
-                else:
+                elif self.cfg.video_fps_transport != "media_io_kwargs":
                     raise ApiVLMError(
                         f"Unsupported video FPS transport: {self.cfg.video_fps_transport}"
                     )

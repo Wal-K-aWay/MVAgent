@@ -1,5 +1,6 @@
-"""Public entry points for read-only runtime Skills."""
+"""Public entry points for persistent static runtime Skills."""
 
-from .bank import SkillBank, load_skill
+from .loader import load_skill
+from .prompts import render_skill_text
 
-__all__ = ["load_skill", "SkillBank"]
+__all__ = ["load_skill", "render_skill_text"]

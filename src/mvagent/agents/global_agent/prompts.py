@@ -81,7 +81,7 @@ Ask one or more selected single-video agents to analyze their own videos separat
 
 Fields:
 - `reason`: Give a brief basis for using separate per-video analysis.
-- `parameters.videoagent_request`: Return one or more objects containing one existing `video_id` and one non-empty local `instruction`.
+- `parameters.localagent_request`: Return one or more objects containing one existing `video_id` and one non-empty local `instruction`.
 
 Rules:
 - Each `video_id` must be copied exactly from the IDs listed under Videos. Never use an unlisted alias or position label, and never request the same video ID more than once in one `analyze_videos` action.
@@ -97,7 +97,7 @@ Example:
   "reason": "<brief basis for using separate video analysis>",
   "action": "analyze_videos",
   "parameters": {{
-    "videoagent_request": [
+    "localagent_request": [
       {{
         "video_id": "<one existing video ID>",
         "instruction": "<one self-contained, visually answerable instruction for that video>"

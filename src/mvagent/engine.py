@@ -10,11 +10,11 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Callable
 
-from mvagent.agents import GlobalAgent, VideoAgent
+from mvagent.agents import GlobalAgent, LocalAgent
 from mvagent.configs import MVAgentConfig
 from models.factory import ModelFactory
 from mvagent.runtime import RuntimeResources
-from mvagent.skills import load_skill, SkillBank
+from mvagent.skills import load_skill
 from mvagent.utils.media import probe_video_info
 from mvagent.utils.tools import (
     cleanup_run_cache_dir,
@@ -54,7 +54,7 @@ class MVAgentEngine:
         self.run_cache_dir: str | None = None
         self.video_paths: dict[str, str] = {}
         self.global_skill = self._load_configured_skill(cfg.global_agent.skill)
-        self.video_skill = self._load_configured_skill(cfg.video_agent.skill)
+        self.local_skill = self._load_configured_skill(cfg.local_agent.skill)
 
         self._log: Callable[[str], None] = logger or (
             lambda message: print(message, flush=True)
@@ -68,18 +68,11 @@ class MVAgentEngine:
         )
 
     @staticmethod
-    def _load_configured_skill(skill_config: Any) -> str | SkillBank:
-        """Load a frozen Skill policy exactly once per Engine."""
+    def _load_configured_skill(skill_config: Any) -> str:
+        """Load one fixed static Skill prompt once per Engine."""
         if skill_config is None or not skill_config.enabled:
             return ""
-        if skill_config.mode == "dynamic":
-            return SkillBank.load(path=skill_config.path, sha256=skill_config.sha256,
-                                  retrieval_top_k=skill_config.retrieval_top_k,
-                                  embedding=skill_config.embedding)
-        return load_skill(
-            path=skill_config.path,
-            sha256=skill_config.sha256,
-        )
+        return load_skill(path=skill_config.path)
 
     def resolve_models(self) -> dict[str, dict[str, str]]:
         """Eagerly resolve models referenced by both agent layers.
@@ -88,12 +81,6 @@ class MVAgentEngine:
             Runtime status metadata for all resolved model instances.
         """
         return self.resources.resolve_models()
-
-    def _skill_selector_model(self, skill_config: Any) -> Any:
-        if (skill_config is not None and skill_config.enabled and skill_config.mode == "dynamic"
-                and skill_config.selector is not None):
-            return self.resources.get_model(skill_config.selector)
-        return None
 
     def close(self) -> None:
         """Release owned model clients without stopping persistent services.
@@ -115,7 +102,7 @@ class MVAgentEngine:
         videos: Mapping[str, str],
         question: str,
         output_dir: str,
-    ) -> tuple[GlobalAgent, dict[str, VideoAgent]]:
+    ) -> tuple[GlobalAgent, dict[str, LocalAgent]]:
         """Prepare all question-scoped runtime objects.
 
         This method validates and resolves video paths, creates the output and
@@ -129,7 +116,7 @@ class MVAgentEngine:
             output_dir: Directory for persistent outputs of this question.
 
         Returns:
-            The GlobalAgent and ordered VideoAgent mapping.
+            The GlobalAgent and ordered LocalAgent mapping.
 
         Raises:
             ValueError: If the video mapping contains invalid identities or
@@ -156,9 +143,9 @@ class MVAgentEngine:
         )
         self.run_cache_dir = str(cache_path)
 
-        video_cfg = self.cfg.video_agent
-        planner_model = self.resources.get_model(video_cfg.planner)
-        observer_model = self.resources.get_model(video_cfg.observer)
+        local_cfg = self.cfg.local_agent
+        planner_model = self.resources.get_model(local_cfg.planner)
+        observer_model = self.resources.get_model(local_cfg.observer)
 
         video_metadata: dict[str, dict[str, float | int]] = {}
         for video_id, video_path in resolved_video_paths.items():
@@ -195,12 +182,10 @@ class MVAgentEngine:
                 self.cfg.global_agent.max_videos_per_watch
             ),
             decision_skill=self.global_skill,
-            skill_selector_model=self._skill_selector_model(self.cfg.global_agent.skill),
-            skill_selection_scope=self.cfg.global_agent.skill.selection_scope if self.cfg.global_agent.skill else "decision",
         )
 
-        video_agents = {
-            video_id: VideoAgent(
+        local_agents = {
+            video_id: LocalAgent(
                 video_id=video_id,
                 video_path=video_path,
                 duration_sec=video_metadata[video_id]["duration_sec"],
@@ -209,18 +194,16 @@ class MVAgentEngine:
                 ),
                 planner_model=planner_model,
                 observer_model=observer_model,
-                max_steps=video_cfg.max_steps,
-                max_ranges_per_action=video_cfg.max_ranges_per_action,
+                max_steps=local_cfg.max_steps,
+                max_ranges_per_action=local_cfg.max_ranges_per_action,
                 cache_dir=self.run_cache_dir,
                 logger=self._log,
-                planning_skill=self.video_skill,
-                skill_selector_model=self._skill_selector_model(video_cfg.skill),
-                skill_selection_scope=video_cfg.skill.selection_scope if video_cfg.skill else "decision",
+                planning_skill=self.local_skill,
             )
             for video_id, video_path in resolved_video_paths.items()
         }
 
-        return global_agent, video_agents
+        return global_agent, local_agents
 
     def _postprocess(
         self,
@@ -283,7 +266,7 @@ class MVAgentEngine:
         """Answer one multi-video question through the bounded agent loop.
 
         The method orchestrates preprocessing, GlobalAgent decisions, targeted
-        VideoAgent execution, and postprocessing. Question cache files are
+        LocalAgent execution, and postprocessing. Question cache files are
         removed in all success and failure paths.
 
         Args:
@@ -304,14 +287,14 @@ class MVAgentEngine:
         trajectory = QuestionTrajectory()
 
         try:
-            global_agent, video_agents = self._preprocess(
+            global_agent, local_agents = self._preprocess(
                 videos=videos,
                 question=question,
                 output_dir=output_dir,
             )
             answer, stop_reason = self._run_global_loop(
                 global_agent=global_agent,
-                video_agents=video_agents,
+                local_agents=local_agents,
                 trajectory=trajectory,
             )
             return self._postprocess(
@@ -329,14 +312,14 @@ class MVAgentEngine:
         self,
         *,
         global_agent: GlobalAgent,
-        video_agents: dict[str, VideoAgent],
+        local_agents: dict[str, LocalAgent],
         trajectory: Trajectory,
     ) -> tuple[dict[str, Any], str]:
         """Drive the bounded GlobalAgent action loop.
 
         Args:
             global_agent: Question-scoped cross-video coordinator.
-            video_agents: Available VideoAgents keyed by stable video ID.
+            local_agents: Available LocalAgents keyed by stable video ID.
             trajectory: Mutable trajectory receiving all runtime steps.
 
         Returns:
@@ -371,12 +354,12 @@ class MVAgentEngine:
             fields.append(("reason", decision["reason"]))
 
             blocks: list[tuple[str, Any]] = []
-            if parameters.get("videoagent_request"):
+            if parameters.get("localagent_request"):
                 blocks.append(
                     (
-                        "videoagent_request",
+                        "localagent_request",
                         json.dumps(
-                            parameters["videoagent_request"],
+                            parameters["localagent_request"],
                             ensure_ascii=False,
                             indent=2,
                         ),
@@ -488,9 +471,9 @@ class MVAgentEngine:
             if action == "analyze_videos":
                 self._execute_analyze_videos_action(
                     global_agent=global_agent,
-                    video_agents=video_agents,
-                    videoagent_request=list(
-                        parameters["videoagent_request"]
+                    local_agents=local_agents,
+                    localagent_request=list(
+                        parameters["localagent_request"]
                     ),
                     trajectory=trajectory,
                     global_round=global_round,
@@ -516,18 +499,18 @@ class MVAgentEngine:
         self,
         *,
         global_agent: GlobalAgent,
-        video_agents: dict[str, VideoAgent],
-        videoagent_request: list[dict[str, str]],
+        local_agents: dict[str, LocalAgent],
+        localagent_request: list[dict[str, str]],
         trajectory: Trajectory,
         global_round: int,
     ) -> None:
         """Execute and record one analyze_videos action."""
         instructions = {
             request["video_id"]: request["instruction"]
-            for request in videoagent_request
+            for request in localagent_request
         }
-        outcomes = self._run_video_agents(
-            video_agents=video_agents,
+        outcomes = self._run_local_agents(
+            local_agents=local_agents,
             instructions=instructions,
             trajectory=trajectory,
             global_round=global_round,
@@ -544,7 +527,7 @@ class MVAgentEngine:
         )
         global_agent.add_action(
             action="analyze_videos",
-            parameters={"videoagent_request": videoagent_request},
+            parameters={"localagent_request": localagent_request},
             status=status,
             outcomes=outcomes,
         )
@@ -552,7 +535,7 @@ class MVAgentEngine:
             agent="GlobalAgent",
             action="analyze_videos",
             input={
-                "videoagent_request": videoagent_request,
+                "localagent_request": localagent_request,
                 "global_round": global_round,
             },
             output={
@@ -634,37 +617,37 @@ class MVAgentEngine:
             )
         )
 
-    def _run_video_agents(self, *, video_agents, instructions, trajectory, global_round):
+    def _run_local_agents(self, *, local_agents, instructions, trajectory, global_round):
         def run(video_id, instruction):
-            with event_scope(agent="VideoAgent", video_id=video_id, global_round=global_round):
-                emit_event("video_run_start")
+            with event_scope(agent="LocalAgent", video_id=video_id, global_round=global_round):
+                emit_event("local_run_start")
                 try:
-                    return video_agents[video_id].run(str(instruction))
+                    return local_agents[video_id].run(str(instruction))
                 finally:
-                    emit_event("video_run_end")
+                    emit_event("local_run_end")
 
         with ThreadPoolExecutor(max_workers=self.cfg.runtime.video_concurrency) as pool:
             runs = {video_id: pool.submit(copy_context().run, run, video_id, instruction)
                     for video_id, instruction in instructions.items()}
-            return MVAgentEngine._collect_video_agents(self, video_agents=video_agents, instructions=instructions,
+            return MVAgentEngine._collect_local_agents(self, local_agents=local_agents, instructions=instructions,
                                               trajectory=trajectory, global_round=global_round, runs=runs)
 
-    def _collect_video_agents(
+    def _collect_local_agents(
         self,
         *,
-        video_agents: dict[str, VideoAgent],
+        local_agents: dict[str, LocalAgent],
         instructions: dict[str, str],
         trajectory: Trajectory,
         global_round: int,
         runs,
     ) -> list[dict[str, str]]:
-        """Collect independently executed VideoAgents in request order.
+        """Collect independently executed LocalAgents in request order.
 
-        Each VideoAgent failure is isolated so later requested videos still
+        Each LocalAgent failure is isolated so later requested videos still
         run. Every invocation produces one ordered status-bearing outcome.
 
         Args:
-            video_agents: All question-scoped VideoAgents keyed by video ID.
+            local_agents: All question-scoped LocalAgents keyed by video ID.
             instructions: Requested video IDs mapped to local instructions.
             trajectory: Mutable trajectory receiving one entry per invocation.
             global_round: One-based GlobalAgent decision round.
@@ -674,18 +657,18 @@ class MVAgentEngine:
             partial/error outcomes contain an error message.
 
         Raises:
-            KeyError: If initialized VideoAgents do not contain a requested ID.
+            KeyError: If initialized LocalAgents do not contain a requested ID.
         """
         outcomes: list[dict[str, str]] = []
         question_trajectory = QuestionTrajectory.wrap(trajectory)
 
         for video_id, instruction in instructions.items():
-            agent = video_agents[video_id]
+            agent = local_agents[video_id]
             self._log(
                 format_trace_event(
                     [
                         f"ROUND {global_round}",
-                        f"VideoAgent:{video_id}",
+                        f"LocalAgent:{video_id}",
                     ],
                     "Start",
                     blocks=[
@@ -699,7 +682,7 @@ class MVAgentEngine:
             try:
                 run_result = runs[video_id].result()
                 if not isinstance(run_result, Mapping):
-                    raise TypeError("VideoAgent run result must be an object.")
+                    raise TypeError("LocalAgent run result must be an object.")
                 run_status = str(run_result.get("status") or "").strip()
                 request_id = str(
                     run_result.get("request_id") or ""
@@ -708,21 +691,21 @@ class MVAgentEngine:
                 run_error = str(run_result.get("error") or "").strip()
                 if not request_id:
                     raise ValueError(
-                        "VideoAgent run result requires a request_id."
+                        "LocalAgent run result requires a request_id."
                     )
                 if run_status == "ok":
                     if not report:
                         raise ValueError(
-                            "Completed VideoAgent run requires a report."
+                            "Completed LocalAgent run requires a report."
                         )
                 elif run_status in {"partial", "error"}:
                     if not run_error:
                         raise ValueError(
-                            "Incomplete VideoAgent run requires an error message."
+                            "Incomplete LocalAgent run requires an error message."
                         )
                 else:
                     raise ValueError(
-                        f"Unsupported VideoAgent run status: {run_status}"
+                        f"Unsupported LocalAgent run status: {run_status}"
                     )
             except Exception as exc:
                 run_status = "error"
@@ -741,7 +724,7 @@ class MVAgentEngine:
                 outcome["error"] = run_error
                 outcomes.append(outcome)
                 question_trajectory.record(
-                    agent="VideoAgent",
+                    agent="LocalAgent",
                     video_id=video_id,
                     action="run",
                     input={
@@ -759,7 +742,7 @@ class MVAgentEngine:
                     format_trace_event(
                         [
                             f"ROUND {global_round}",
-                            f"VideoAgent:{video_id}",
+                            f"LocalAgent:{video_id}",
                         ],
                         "Incomplete",
                         fields=[("status", run_status)],
@@ -771,7 +754,7 @@ class MVAgentEngine:
             outcome["report"] = report
             outcomes.append(outcome)
             question_trajectory.record(
-                agent="VideoAgent",
+                agent="LocalAgent",
                 video_id=video_id,
                 action="run",
                 input={
